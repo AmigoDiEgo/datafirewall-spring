@@ -1,8 +1,6 @@
 package com.gpb.datafirewall.parser;
 
 import com.gpb.datafirewall.parser.ast.*;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.LinkedHashSet;
 import java.util.Locale;
@@ -16,15 +14,32 @@ import java.util.regex.Pattern;
  * Важно: Janino НЕ поддерживает switch-expression, поэтому используем if/else.
  */
 public class JavaRuleGenerator {
-    public static final String GENERATOR_VERSION = "9-boolean-numeric-equality";
-    private static final Logger log = LoggerFactory.getLogger(JavaRuleGenerator.class);
+    public static final String GENERATOR_VERSION = "10-missing-three-valued-logic";
     private static final Pattern INTERVAL_PART = Pattern.compile(
             "\\G\\s*([+-]?\\d+)\\s+(years?|months?|weeks?|days?)\\b", Pattern.CASE_INSENSITIVE);
 
-    /** Each generation owns its helpers; the pipeline shares this generator across threads. */
+    /**
+     * Семантика следующая
+     * NOT UNKNOWN       → UNKNOWN
+     * UNKNOWN AND FALSE → FALSE
+     * UNKNOWN AND TRUE  → UNKNOWN
+     * UNKNOWN OR TRUE   → TRUE
+     * UNKNOWN OR FALSE  → UNKNOWN
+     */
+
+    /** Mutable generation state is local to one invocation; the generator is reusable. */
     private static final class GenerationContext extends LinkedHashSet<String> {
-        private final StringBuilder decodeMethods = new StringBuilder();
-        private int decodeId;
+        private final StringBuilder statements = new StringBuilder();
+        private final java.util.Deque<java.util.List<String>> operands = new java.util.ArrayDeque<>();
+        private int nextId;
+        private int indent = 3;
+
+        private String next(String prefix) { return prefix + nextId++; }
+        private void line(String text) {
+            statements.append("  ".repeat(indent)).append(text).append('\n');
+        }
+        private void open(String text) { line(text + " {"); indent++; }
+        private void close() { indent--; line("}"); }
     }
 
     public String generate(String className, Expr expr) {
@@ -43,33 +58,17 @@ public class JavaRuleGenerator {
         sb.append("    return value==null || (value instanceof String && ((String)value).isEmpty());\n");
         sb.append("  }\n");
 
-        sb.append("  private String getField(java.util.Map<String,String> data, String key){\n");
-        sb.append("    if(!data.containsKey(key)) {\n");
-        sb.append("      throw new java.util.NoSuchElementException(\"Missing field: \" + key);\n");
-        sb.append("    }\n");
-        sb.append("    return (String) data.get(key);\n");
-        sb.append("  }\n");
-
-        sb.append("  private void requireFields(java.util.Map<String,String> data, String... keys){\n");
-        sb.append("    if(data == null) {\n");
-        sb.append("      throw new java.util.NoSuchElementException(\"Data map is null\");\n");
-        sb.append("    }\n");
-
-        sb.append("    for(String key : keys){\n");
-
-        sb.append("      System.out.println(\n");
-        sb.append("          \"[RULE-INTERNAL] class=\" + getClass().getName()\n");
-        sb.append("          + \" classLoader=\" + getClass().getClassLoader()\n");
-        sb.append("          + \" key=[\" + key + \"]\"\n");
-        sb.append("          + \" contains=\" + data.containsKey(key)\n");
-        sb.append("      );\n");
-
-        sb.append("      if(!data.containsKey(key)) {\n");
-        sb.append("        throw new java.util.NoSuchElementException(\"Missing field: \" + key);\n");
-        sb.append("      }\n");
-
-        sb.append("    }\n");
-        sb.append("  }\n");
+        sb.append("""
+                  // MISSING differs from a present JSON null and from the string "NULL".
+                  private static final Object MISSING = new Object();
+                  private static final int UNKNOWN = -1;
+                  private static final int FALSE = 0;
+                  private static final int TRUE = 1;
+                  private Object getField(java.util.Map<String,String> data, String key){
+                    String value = (String)data.get(key);
+                    return value != null || data.containsKey(key) ? value : MISSING;
+                  }
+                """);
 
         sb.append("  private Double toDoubleOrNull(Object v){\n");
         sb.append("    try { return v==null?null:Double.valueOf(v.toString()); }\n");
@@ -185,15 +184,6 @@ public class JavaRuleGenerator {
         sb.append("      }\n");
         sb.append("    }\n");
         sb.append("    return sb.toString();\n");
-        sb.append("  }\n");
-
-        sb.append("  private Object coalesce(Object... args){\n");
-        sb.append("    if(args!=null){\n");
-        sb.append("      for(Object a : args){\n");
-        sb.append("        if(a!=null) return a;\n");
-        sb.append("      }\n");
-        sb.append("    }\n");
-        sb.append("    return null;\n");
         sb.append("  }\n");
 
         sb.append("  private boolean numEq(Object a, Object b){ Double da=toDoubleOrNull(a), db=toDoubleOrNull(b); return da!=null && db!=null && Double.compare(da,db)==0; }\n");
@@ -364,30 +354,14 @@ public class JavaRuleGenerator {
         sb.append("  }\n");
 
         GenerationContext requiredFields = new GenerationContext();
-        // Во время генерации Java-выражения одновременно собираем все FieldExpr
         String condition = genBool(expr, requiredFields);
-
         appendReferencedFields(sb, requiredFields);
-        sb.append(requiredFields.decodeMethods);
 
         sb.append("  public boolean apply(java.util.Map<String,String> data){\n");
+        sb.append("    if(data==null) return false;\n");
         sb.append("    try{\n");
-
-        if (!requiredFields.isEmpty()) {
-            sb.append("      requireFields(data");
-
-            for (String field : requiredFields) {
-                sb.append(",\"")
-                        .append(escapeJava(field))
-                        .append("\"");
-            }
-
-            sb.append(");\n");
-        }
-
-        sb.append("      return ").append(condition).append(";\n");
-        sb.append("    } catch(java.util.NoSuchElementException e){\n");
-        sb.append("      throw e;\n");
+        sb.append(requiredFields.statements);
+        sb.append("      return ").append(condition).append(" == TRUE;\n");
         sb.append("    } catch(Exception e){\n");
         sb.append("      return false;\n");
         sb.append("    }\n");
@@ -824,26 +798,50 @@ public class JavaRuleGenerator {
         return 0;
     }
 
+    /** Only evaluated searches/results contribute to DECODE; missing is not SQL null. */
     private String genDecode(FuncExpr f, Set<String> requiredFields) {
         requireDecodeArity(f);
-        GenerationContext context = (GenerationContext) requiredFields;
-        String name = "decodeValue" + context.decodeId++;
+        GenerationContext c = (GenerationContext) requiredFields;
         int mode = decodeComparisonMode(f);
-        StringBuilder method = new StringBuilder("  private Object ")
-                .append(name).append("(java.util.Map<String,String> data){\n")
-                .append("    Object value=").append(genExpr(f.args.get(0), requiredFields)).append(";\n");
-        // Java if/return keeps search and result evaluation lazy; no lambda/inner class bytecode.
+        String result = c.next("v");
+        String label = c.next("decode");
+        c.line("Object " + result + " = MISSING;");
+        c.open(label + ":");
+        String value = genExpr(f.args.get(0), c);
+        c.line("if(" + value + " == MISSING) break " + label + ";");
         for (int i = 1; i + 1 < f.args.size(); i += 2) {
-            String search = genExpr(f.args.get(i), requiredFields);
-            String result = genExpr(f.args.get(i + 1), requiredFields);
-            method.append("    if(decodeMatch(value,").append(search).append(",").append(mode)
-                    .append(")) return ").append(result).append(";\n");
+            String search = genExpr(f.args.get(i), c);
+            c.line("if(" + search + " == MISSING) break " + label + ";");
+            c.open("if(decodeMatch(" + value + "," + search + "," + mode + "))");
+            String selected = genExpr(f.args.get(i + 1), c);
+            c.line(result + " = " + selected + ";");
+            c.line("break " + label + ";");
+            c.close();
         }
         String fallback = f.args.size() % 2 == 0
-                ? genExpr(f.args.get(f.args.size() - 1), requiredFields) : "null";
-        method.append("    return ").append(fallback).append(";\n  }\n");
-        context.decodeMethods.append(method);
-        return name + "(data)";
+                ? genExpr(f.args.get(f.args.size() - 1), c) : "null";
+        c.line(result + " = " + fallback + ";");
+        c.close();
+        return result;
+    }
+
+    /** A missing evaluated argument propagates; a later unneeded argument is not read. */
+    private String genCoalesce(FuncExpr f, Set<String> requiredFields) {
+        requireArity(f, 1, 1000);
+        GenerationContext c = (GenerationContext) requiredFields;
+        String result = c.next("v");
+        String label = c.next("coalesce");
+        c.line("Object " + result + " = null;");
+        c.open(label + ":");
+        for (Expr argument : f.args) {
+            String value = genExpr(argument, c);
+            c.open("if(" + value + " != null)");
+            c.line(result + " = " + value + ";");
+            c.line("break " + label + ";");
+            c.close();
+        }
+        c.close();
+        return result;
     }
 
     private void requireArity(FuncExpr f, int min, int max) {
@@ -976,70 +974,94 @@ public class JavaRuleGenerator {
         return false;
     }
 
+    /** Emit primitive three-valued booleans, preserving left-to-right short circuit. */
     private String genBool(Expr e, Set<String> requiredFields) {
         if (e == null) throw new IllegalStateException("Missing boolean expression");
-
-        if (e instanceof AndExpr ae) {
-            String left = genBool(ae.left, requiredFields);
-            String right = genBool(ae.right, requiredFields);
-
-            if ("true".equals(left)) return right;
-            if ("true".equals(right)) return left;
-            if ("false".equals(left) || "false".equals(right)) return "false";
-
-            return "(" + left + " && " + right + ")";
+        GenerationContext c = (GenerationContext) requiredFields;
+        if (e instanceof AndExpr || e instanceof OrExpr) {
+            boolean and = e instanceof AndExpr;
+            Expr leftExpr = and ? ((AndExpr)e).left : ((OrExpr)e).left;
+            Expr rightExpr = and ? ((AndExpr)e).right : ((OrExpr)e).right;
+            String left = genBool(leftExpr, c);
+            String result = c.next("t");
+            String decisive = and ? "FALSE" : "TRUE";
+            String identity = and ? "TRUE" : "FALSE";
+            c.line("int " + result + " = " + left + ";");
+            c.open("if(" + result + " != " + decisive + ")");
+            String right = genBool(rightExpr, c);
+            c.line(result + " = " + right + " == " + decisive + " ? " + decisive
+                    + " : (" + result + " == UNKNOWN || " + right + " == UNKNOWN ? UNKNOWN : "
+                    + identity + ");");
+            c.close();
+            return result;
         }
-
-        if (e instanceof OrExpr oe) {
-            String left = genBool(oe.left, requiredFields);
-            String right = genBool(oe.right, requiredFields);
-
-            if ("false".equals(left)) return right;
-            if ("false".equals(right)) return left;
-            if ("true".equals(left) || "true".equals(right)) return "true";
-
-            return "(" + left + " || " + right + ")";
-        }
-
         if (e instanceof NotExpr ne) {
-            String inner = genBool(ne.expr, requiredFields);
-
-            if ("true".equals(inner)) return "false";
-            if ("false".equals(inner)) return "true";
-
-            return "(!" + inner + ")";
+            String inner = genBool(ne.expr, c);
+            String result = c.next("t");
+            c.line("int " + result + " = " + inner
+                    + " == UNKNOWN ? UNKNOWN : (" + inner + " == TRUE ? FALSE : TRUE);");
+            return result;
         }
-
-        if (e instanceof CompareExpr
-                || e instanceof IsNullExpr
-                || e instanceof IsNotNullExpr
-                || e instanceof LikeExpr
-                || e instanceof NotLikeExpr
-                || e instanceof InExpr
-                || e instanceof NotInExpr
-                || e instanceof BetweenExpr
-                || e instanceof NotBetweenExpr) {
-
-            return genExpr(e, requiredFields);
+        if (!isPredicate(e)) {
+            throw new IllegalStateException("Unsupported boolean expression: " + e.getClass().getSimpleName());
         }
-
         if (e instanceof FuncExpr f) {
-            String fname = functionName(f);
-
-            if (fname.equals("regexp_like")) {
-                requireArity(f, 2, 2);
-                validateRegex(f.args.get(1));
-                
-                return genExpr(e, requiredFields);
-            }
-            throw new IllegalStateException("Function " + f.funcName
-                    + " cannot be used as a boolean predicate; use a comparison or IS NULL");
+            requireArity(f, 2, 2);
+            validateRegex(f.args.get(1));
         }
-
-        throw new IllegalStateException("Unsupported boolean expression: " + e.getClass().getSimpleName());
+        String value = genExpr(e, c);
+        String result = c.next("t");
+        c.line("int " + result + " = " + value
+                + " == MISSING ? UNKNOWN : (Boolean.TRUE.equals(" + value + ") ? TRUE : FALSE);");
+        return result;
     }
 
+    private boolean isPredicate(Expr e) {
+        return e instanceof CompareExpr || e instanceof IsNullExpr || e instanceof IsNotNullExpr
+                || e instanceof LikeExpr || e instanceof NotLikeExpr || e instanceof InExpr
+                || e instanceof NotInExpr || e instanceof BetweenExpr || e instanceof NotBetweenExpr
+                || (e instanceof FuncExpr f && functionName(f).equals("regexp_like"));
+    }
+
+    /**
+     * Each scalar is evaluated once. A strict operation never receives MISSING:
+     * its guard propagates the singleton before conversions or boolean negation.
+     * Conditional constructs generate their own scopes instead of eager operands.
+     */
     private String genExpr(Expr e, Set<String> requiredFields) {
+        GenerationContext c = (GenerationContext) requiredFields;
+        java.util.List<String> inputs = new java.util.ArrayList<>();
+        c.operands.push(inputs);
+        String result;
+        try {
+            if (e instanceof CaseExpr caseExpr) {
+                result = genCase(caseExpr, c);
+            } else if (e instanceof FuncExpr f && functionName(f).equals("decode")) {
+                result = genDecode(f, c);
+            } else if (e instanceof FuncExpr f && functionName(f).equals("coalesce")) {
+                result = genCoalesce(f, c);
+            } else if (e instanceof AndExpr || e instanceof OrExpr || e instanceof NotExpr) {
+                String truth = genBool(e, c);
+                result = c.next("v");
+                c.line("Object " + result + " = " + truth
+                        + " == UNKNOWN ? MISSING : (" + truth + " == TRUE ? Boolean.TRUE : Boolean.FALSE);");
+            } else {
+                String raw = genExprRaw(e, c);
+                result = c.next("v");
+                String guard = inputs.stream().map(v -> v + " == MISSING")
+                        .collect(java.util.stream.Collectors.joining(" || "));
+                c.line("Object " + result + " = "
+                        + (guard.isEmpty() ? "" : "(" + guard + ") ? MISSING : ")
+                        + "(Object)(" + raw + ");");
+            }
+        } finally {
+            c.operands.pop();
+        }
+        if (!c.operands.isEmpty()) c.operands.peek().add(result);
+        return result;
+    }
+
+    private String genExprRaw(Expr e, Set<String> requiredFields) {
         if (e == null) return "null";
 
         if (e instanceof FieldExpr fe) {
@@ -1062,10 +1084,6 @@ public class JavaRuleGenerator {
 
         if (e instanceof IntervalExpr itv) {
             return genInterval(itv.literal);
-        }
-
-        if (e instanceof CaseExpr c) {
-            return genCase(c, requiredFields);
         }
 
         if (e instanceof AddExpr a) {
@@ -1374,9 +1392,9 @@ public class JavaRuleGenerator {
                     || fname.equals("length")) {
                 requireArity(f, 1, 1);
 
-                return "utf8Length("
+                return "utf8Length(toStringSafe("
                         + genExpr(f.args.get(0), requiredFields)
-                        + ")";
+                        + "))";
             }
 
             if (fname.equals("regexp_like")) {
@@ -1440,32 +1458,6 @@ public class JavaRuleGenerator {
                 requireArity(f, 1, 1000);
                 StringBuilder sb =
                         new StringBuilder("concat(");
-
-                for (int i = 0; i < f.args.size(); i++) {
-                    if (i > 0) {
-                        sb.append(",");
-                    }
-
-                    sb.append(
-                            genExpr(
-                                    f.args.get(i),
-                                    requiredFields
-                            )
-                    );
-                }
-
-                sb.append(")");
-                return sb.toString();
-            }
-
-            if (fname.equals("decode")) {
-                return genDecode(f, requiredFields);
-            }
-
-            if (fname.equals("coalesce")) {
-                requireArity(f, 1, 1000);
-                StringBuilder sb =
-                        new StringBuilder("coalesce(");
 
                 for (int i = 0; i < f.args.size(); i++) {
                     if (i > 0) {
@@ -1559,24 +1551,25 @@ public class JavaRuleGenerator {
         }
     }
 
-    private String genCase(CaseExpr c, Set<String> requiredFields) {
-        java.util.List<String> conditions = new java.util.ArrayList<>();
-        java.util.List<String> results = new java.util.ArrayList<>();
-
-        // Generate in SQL order so requiredFields keeps its deterministic encounter order.
-        for (CaseExpr.Branch branch : c.branches) {
-            conditions.add(genBool(branch.condition, requiredFields));
-            results.add(genExpr(branch.result, requiredFields));
+    /** UNKNOWN WHEN does not select a branch; unselected results are not evaluated. */
+    private String genCase(CaseExpr expression, Set<String> requiredFields) {
+        GenerationContext c = (GenerationContext) requiredFields;
+        String result = c.next("v");
+        String label = c.next("caseValue");
+        c.line("Object " + result + ";");
+        c.open(label + ":");
+        for (CaseExpr.Branch branch : expression.branches) {
+            String condition = genBool(branch.condition, c);
+            c.open("if(" + condition + " == TRUE)");
+            String value = genExpr(branch.result, c);
+            c.line(result + " = " + value + ";");
+            c.line("break " + label + ";");
+            c.close();
         }
-
-        String generated = "(Object)(" + genExpr(c.elseExpr, requiredFields) + ")";
-        for (int i = conditions.size() - 1; i >= 0; i--) {
-            // Object casts prevent Java/Janino from choosing an incompatible primitive
-            // common type for heterogeneous SQL results. Conditional evaluation stays lazy.
-            generated = "(" + conditions.get(i) + " ? (Object)(" + results.get(i)
-                    + ") : " + generated + ")";
-        }
-        return generated;
+        String fallback = genExpr(expression.elseExpr, c);
+        c.line(result + " = " + fallback + ";");
+        c.close();
+        return result;
     }
 
     private String escapeJava(String s) {

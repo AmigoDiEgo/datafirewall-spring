@@ -31,7 +31,7 @@ public class PoliticsRepository {
     public Map<String, String> getDataset2ControlArea() {
         String sql = """
             SELECT dataset_code, control_area
-            FROM datafirewall.dataset2control_area
+            FROM df_meta_uslik.v_dfw_datasets
         """;
 
         return jdbcTemplate.query(sql, rs -> {

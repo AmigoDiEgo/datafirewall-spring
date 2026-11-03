@@ -9,9 +9,9 @@
 		<relativePath/> <!-- lookup parent from repository -->
 	</parent>
 	<groupId>com.gpb.datafirewall</groupId>
-	<artifactId>datafirewall-ignite</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
-	<name>datafirewall-ignite</name>
+	<artifactId>datafirewall-spring</artifactId>
+	<version>0.0.1</version>
+	<name>datafirewall-spring</name>
 	<description>Data Firewall Ignite application</description>
 
 	<properties>
@@ -107,7 +107,7 @@
 		<dependency>
 			<groupId>org.postgresql</groupId>
 			<artifactId>postgresql</artifactId>
-			<scope>runtime</scope>
+			<!-- <scope>runtime</scope> -->
 		</dependency>
 		
 		<dependency>
@@ -134,11 +134,6 @@
 			<groupId>org.codehaus.janino</groupId>
 			<artifactId>janino</artifactId>
 			<version>3.1.12</version>
-		</dependency>
-
-		<dependency>
-			<groupId>org.springframework.boot</groupId>
-			<artifactId>spring-boot-starter-aop</artifactId>
 		</dependency>
 
 		<!-- Ignite dependencies -->

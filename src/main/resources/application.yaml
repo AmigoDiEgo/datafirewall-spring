@@ -1,26 +1,21 @@
-# server:
-#   port: 9200
-#   ssl:
-#     key-store: file:/app/cert/certificate.pfx
-#     key-store-password: ${KEYSTORE_PASSWORD}
-#     key-store-type: PKCS12
-#     enabled-protocols: TLSv1.3,TLSv1.2
-#     ciphers: >-
-#       TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-#       TLS_DHE_RSA_WITH_AES_256_GCM_SHA384,
-#       TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,
-#       TLS_DHE_RSA_WITH_AES_256_CBC_SHA256
+server:
+  port: 9200
+  tomcat:
+    max-connections: 100 # Максимальное количество соединений
+    accept-count: 100 # Максимальное количество потоков
+    threads:
+      max: 50 # Размер очереди запросов
 
 spring:
   application:
-    name: datafirewall
-    version: ${APP_VERSION:0.0.1}
-    projectName: mkad
+    name: datafirewall-spring
+    version: ${APP_VERSION}
+    project-name: MKD
 
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/ignaite_local_db}
-    username: ${DB_USER:postgres}
-    password: ${DB_PASSWORD:kampus}
+    url: ${DATASOURCE_DB_URL:localhost:5432}
+    username: ${DATASOURCE_DB_USER:postgres}
+    password: ${DATASOURCE_DB_PASSWORD:postgres}
     driverClassName: org.postgresql.Driver
     hikari:
       maximum-pool-size: 20
@@ -32,71 +27,88 @@ spring:
   jpa:
     hibernate:
       ddl-auto: none
-    show-sql: true
+    show-sql: false
     properties:
       hibernate:
         default_schema: datafirewall
-  
+
   kafka:
     cache-update:
-        enabled: true # toggle kafka service
+      enabled: true # toggle kafka service
     topics:
-      cache-update: cache.update.topic
+      cache-update: rules-update
 
-    bootstrap-servers: your-kafka:9093
+    bootstrap-servers:
+      - localhost:9092
 
     properties:
-      security.protocol: SASL_SSL
+      security.protocol: SASL_PLAINTEXT
       sasl.mechanism: SCRAM-SHA-512
       sasl.jaas.config: >
         org.apache.kafka.common.security.scram.ScramLoginModule required
-        username="${KAFKA_USERNAME}"
-        password="${KAFKA_PASSWORD}";
+        username="${KAFKA_USERNAME:kafka}"
+        password="${KAFKA_PASSWORD:kafka}";
 
-      ssl.truststore.location: /opt/certs/truststore.jks
-      ssl.truststore.password: changeit
+    # properties:
+    #   security.protocol: PLAINTEXT
+      # sasl.mechanism: SCRAM-SHA-512
+      # sasl.jaas.config: >
+      #   org.apache.kafka.common.security.scram.ScramLoginModule required
+      #   username="${KAFKA_USERNAME}"
+      #   password="${KAFKA_PASSWORD}";
 
-      ssl.keystore.location: /opt/certs/keystore.jks
-      ssl.keystore.password: changeit
-      ssl.key.password: changeit
+      # ssl.truststore.location: ${APP_PATH}/certs/truststore.p12
+      # ssl.truststore.password: ${TRUST_STORE_PASSWORD}
+      # ssl.truststore.type: PKCS12
+
+      # ssl.keystore.location: ${APP_PATH}/certs/keystore.p12
+      # ssl.keystore.password: ${KEY_STORE_PASSWORD}
+      # ssl.keystore.type: PKCS12
+
+    producer:
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+      acks: all
+      request-timeout-ms: 30000
+      delivery-timeout-ms: 120000
 
   flyway:
     schemas: datafirewall
-    enabled: true
+    enabled: false
     locations: classpath:db/migration
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/ignaite_local_db?currentSchema=datafirewall}
-    user: ${DB_USER:postgres}
-    password: ${DB_PASSWORD:kampus}
+    url: ${FLYWAY_DB_URL:localhost:5432}
+    user: ${FLYWAY_DB_USER:postgres}
+    password: ${FLYWAY_DB_PASSWORD:postgres}
 
-
-  tomcat:
-    max-connections: 100 # Максимальное количество соединений
-    accept-count: 100 # Максимальное количество потоков
-    threads:
-      max: 50 # Размер очереди запросов
+jwt:
+  secret: ${JWT_SECRET:nQ1O6UXZox/Qm4NdCAjrdO3a5evCyUr6IbeB31L/BPQ=}
+  expirationHours: 87600
 
 ignite:
   thin:
-    addresses: 10.10.1.11:10800,10.10.1.12:10800
+    addresses:
+      - localhost:10800
+
     connect-timeout-ms: 5000
     ssl-enabled: false
-    username: ignite
-    password: ignite
+    username: ${IGNITE_USER:ignite}
+    password: ${IGNITE_PASSWORD:ignite}
 
-  ssl:
-    key-store-path: /opt/ignite/ssl/client.jks
-    trust-store-path: /opt/ignite/ssl/trust.jks
-    key-store-password: changeit
-    trust-store-password: changeit
+  # ssl:
+  #   key-store-path: ${APP_PATH}/certs/keystore.p12
+  #   key-store-password: ${KEY_STORE_PASSWORD}
+  #   trust-store-path: ${APP_PATH}/certs/truststore.p12
+  #   trust-store-password: ${TRUST_STORE_PASSWORD}
 
 logs-database:
   enabled: true
   task-create-partition: 0 0 0 * * ?
-  url: jdbc:postgresql://localhost:5432/log_db
-  username: postgres
-  password: kampus
+  url: ${LOGS_DB_URL:localhost:5432}
+  username: ${LOGS_DB_USER:postgres}
+  password: ${LOGS_DB_PASSWORD:postgres}
   driverClassName: org.postgresql.Driver
-  table: "audit.datafirewall_log"
+  table: "dq_audit.datafirewall_spring_log"
 
 clean-database-logs:
   # cron expression, to switch off put value '-'
@@ -106,9 +118,8 @@ clean-database-logs:
 
 datafirewall:
   generated-rules:
-    enabled: true
+    enabled: false
     output-dir: ./generated-rules
-    compiler-threads: 4
 
 sync:
   enabled: true
@@ -128,7 +139,7 @@ management:
 
 logging:
   cef:
-    path: logs
+    path: ${APP_PATH}/logs
     fileName: cef.log
     retention-days: 90
   level:
@@ -139,13 +150,4 @@ logging:
     org.springframework.jdbc: WARN
     com.gpb.replication.postgres: DEBUG
     org.flywaydb: DEBUG
-  file:
-    name: logs/datafirewall.log
-  pattern:
-    file: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
-    console: "%d{HH:mm:ss} %-5level %logger{36} - %msg%n"
-  logback:
-    rollingpolicy:
-      max-file-size: 50MB
-      max-history: 7
-
+  config: file:${APP_PATH}/config/logback-spring.xml

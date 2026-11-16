@@ -39,8 +39,6 @@ public class PoliticsCacheRefreshServiceImpl {
             List.of(
                     "dqchecks", 
                     "dictionary_items", 
-                    "dataset2control_area",
-                    "dataset_exclusion",
                     "control_areas_in_check"
             );
     private static final String SCANNING_SCHEMA = "datafirewall";   

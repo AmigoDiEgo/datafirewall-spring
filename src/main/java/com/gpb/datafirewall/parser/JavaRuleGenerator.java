@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * Важно: Janino НЕ поддерживает switch-expression, поэтому используем if/else.
  */
 public class JavaRuleGenerator {
-    public static final String GENERATOR_VERSION = "10-missing-three-valued-logic";
+    public static final String GENERATOR_VERSION = "11-regexp-predicates";
     private static final Pattern INTERVAL_PART = Pattern.compile(
             "\\G\\s*([+-]?\\d+)\\s+(years?|months?|weeks?|days?)\\b", Pattern.CASE_INSENSITIVE);
 
@@ -122,6 +122,13 @@ public class JavaRuleGenerator {
         sb.append("    String pat = toStringSafe(p);\n");
         sb.append("    if(s==null || pat==null) return false;\n");
         sb.append("    try{ return Pattern.compile(pat).matcher(s).find(); }catch(Exception e){ return false; }\n");
+        sb.append("  }\n");
+
+        sb.append("  private Object regexpSql(Object v, Object p){\n");
+        sb.append("    String value = toStringSafe(v);\n");
+        sb.append("    String pattern = toStringSafe(p);\n");
+        sb.append("    if(value == null || pattern == null) return MISSING;\n");
+        sb.append("    return Boolean.valueOf(Pattern.compile(pattern).matcher(value).find());\n");
         sb.append("  }\n");
 
         sb.append("  private LocalDate toDateOrNull(Object v){\n");
@@ -1008,6 +1015,8 @@ public class JavaRuleGenerator {
         if (e instanceof FuncExpr f) {
             requireArity(f, 2, 2);
             validateRegex(f.args.get(1));
+        } else if (e instanceof RegexpExpr re) {
+            validateRegex(re.pattern);
         }
         String value = genExpr(e, c);
         String result = c.next("t");
@@ -1018,8 +1027,9 @@ public class JavaRuleGenerator {
 
     private boolean isPredicate(Expr e) {
         return e instanceof CompareExpr || e instanceof IsNullExpr || e instanceof IsNotNullExpr
-                || e instanceof LikeExpr || e instanceof NotLikeExpr || e instanceof InExpr
-                || e instanceof NotInExpr || e instanceof BetweenExpr || e instanceof NotBetweenExpr
+                || e instanceof LikeExpr || e instanceof NotLikeExpr || e instanceof RegexpExpr
+                || e instanceof InExpr || e instanceof NotInExpr || e instanceof BetweenExpr
+                || e instanceof NotBetweenExpr
                 || (e instanceof FuncExpr f && functionName(f).equals("regexp_like"));
     }
 
@@ -1239,6 +1249,13 @@ public class JavaRuleGenerator {
             return "(!isSqlNull("
                     + genExpr(inne.expr, requiredFields)
                     + "))";
+        }
+
+        if (e instanceof RegexpExpr re) {
+            validateRegex(re.pattern);
+            String value = genExpr(re.value, requiredFields);
+            String pattern = genExpr(re.pattern, requiredFields);
+            return "regexpSql(" + value + "," + pattern + ")";
         }
 
         if (e instanceof LikeExpr le) {

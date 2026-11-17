@@ -150,24 +150,25 @@ public class AstBuilder extends SqlWhereBaseVisitor<Expr> {
 
     @Override
     public Expr visitRegexpExpr(SqlWhereParser.RegexpExprContext ctx) {
-        Expr left = visit(ctx.value());
-
-        Expr pattern;
-
-        if (ctx.STRING() != null) {
-            pattern = new StringExpr(
-                    unquoteSingle(ctx.STRING().getText())
-            );
-        } else {
-            pattern = new StringExpr(
-                    unquoteDoubleRegex(ctx.DQIDENT().getText())
-            );
-        }
-
-        return new FuncExpr(
-                "regexp_like",
-                List.of(left, pattern)
+        return new RegexpExpr(
+                visit(ctx.value()),
+                regexpPattern(ctx.STRING(), ctx.DQIDENT())
         );
+    }
+
+    @Override
+    public Expr visitNotRegexpExpr(SqlWhereParser.NotRegexpExprContext ctx) {
+        return new NotExpr(new RegexpExpr(
+                visit(ctx.value()),
+                regexpPattern(ctx.STRING(), ctx.DQIDENT())
+        ));
+    }
+
+    private Expr regexpPattern(TerminalNode string, TerminalNode quotedPattern) {
+        if (string != null) {
+            return new StringExpr(unquoteSingle(string.getText()));
+        }
+        return new StringExpr(unquoteDoubleRegex(quotedPattern.getText()));
     }
 
     @Override

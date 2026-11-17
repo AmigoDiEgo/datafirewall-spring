@@ -38,6 +38,7 @@ predicate
     | value NOT BETWEEN value AND value                 # NotBetweenExpr
     | value BETWEEN value AND value                     # BetweenExpr
     | value REGEXP (STRING | DQIDENT)                   # RegexpExpr
+    | value NOT REGEXP (STRING | DQIDENT)               # NotRegexpExpr
     | REGEXP_LIKE LPAREN value COMMA (STRING | DQIDENT) RPAREN # RegexpLikeFuncExpr
     | functionCall                                      # FuncPredicateExpr
     ;

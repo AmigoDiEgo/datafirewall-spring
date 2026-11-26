@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * Важно: Janino НЕ поддерживает switch-expression, поэтому используем if/else.
  */
 public class JavaRuleGenerator {
-    public static final String GENERATOR_VERSION = "11-regexp-predicates";
+    public static final String GENERATOR_VERSION = "12-is-null-missing";
     private static final Pattern INTERVAL_PART = Pattern.compile(
             "\\G\\s*([+-]?\\d+)\\s+(years?|months?|weeks?|days?)\\b", Pattern.CASE_INSENSITIVE);
 
@@ -55,7 +55,7 @@ public class JavaRuleGenerator {
 
         sb.append("  private String toStringSafe(Object o){ return o==null?null:o.toString(); }\n");
         sb.append("  private boolean isSqlNull(Object value){\n");
-        sb.append("    return value==null || (value instanceof String && ((String)value).isEmpty());\n");
+        sb.append("    return value==null || value==MISSING || (value instanceof String && ((String)value).isEmpty());\n");
         sb.append("  }\n");
 
         sb.append("""
@@ -1050,6 +1050,12 @@ public class JavaRuleGenerator {
                 result = genDecode(f, c);
             } else if (e instanceof FuncExpr f && functionName(f).equals("coalesce")) {
                 result = genCoalesce(f, c);
+            } else if (e instanceof IsNullExpr || e instanceof IsNotNullExpr) {
+                // IS [NOT] NULL handles MISSING as SQL null. Do not propagate
+                // MISSING through the generic strict-operand guard here.
+                String raw = genExprRaw(e, c);
+                result = c.next("v");
+                c.line("Object " + result + " = (Object)(" + raw + ");");
             } else if (e instanceof AndExpr || e instanceof OrExpr || e instanceof NotExpr) {
                 String truth = genBool(e, c);
                 result = c.next("v");

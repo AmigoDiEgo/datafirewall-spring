@@ -10,6 +10,8 @@ import com.gpb.datafirewall.compile.RuleCompilerPipeline;
 import com.gpb.datafirewall.model.CacheVersion;
 import com.gpb.datafirewall.model.CacheVersionId;
 import com.gpb.datafirewall.model.DqChecks;
+import com.gpb.datafirewall.parser.DictionaryMacroExpander;
+import com.gpb.datafirewall.parser.DictionaryResolutionException;
 import com.gpb.datafirewall.parser.SqlTextNormalizer;
 import com.gpb.datafirewall.parser.JavaRuleGenerator;
 import com.gpb.datafirewall.properties.Caches;
@@ -34,6 +36,7 @@ public class DqChecksCacheRefreshServiceImpl {
     private final CacheVersionRepository cacheVersionRepository;
     private final IgniteCacheService igniteCacheService;
     private final KafkaProducerService kafkaProducerService;
+    private final DictionaryMacroExpander dictionaryMacroExpander;
 
     @Value ("${datafirewall.generated-rules.enabled:true}")
     private boolean generatedRulesEnabled;
@@ -55,25 +58,43 @@ public class DqChecksCacheRefreshServiceImpl {
         // 1. Читаем всю таблицу
         List<DqChecks> rows = dqChecksRepository.findAll();
 
-        // 2. Учитываем версию генератора: новый генератор требует нового bytecode,
+        // 1.5 Разворачиваем макросы универсальных справочников (dict_values/dict_value)
+        // до расчёта хэша: изменение значений справочника меняет хэш и триггерит
+        // перекомпиляцию правила. Для правил с неразрешимым справочником хэш
+        // считается по исходному SQL, чтобы после появления справочника правило
+        // было перекомпилировано.
+        Map<Integer, String> expandedSqlById = new LinkedHashMap<>();
+        Map<Integer, String> dictionaryErrors = new LinkedHashMap<>();
+        Map<String, List<String>> dictionarySnapshot = new LinkedHashMap<>();
+
+        for (DqChecks row : rows) {
+            String rawSql = Objects.toString(row.getSqlQuery(), "");
+            String expandedSql;
+            try {
+                expandedSql = dictionaryMacroExpander.expand(rawSql, dictionarySnapshot);
+            } catch (DictionaryResolutionException ex) {
+                dictionaryErrors.put(row.getId(), ex.getMessage());
+                log.warn("Rule {}: не удалось развернуть макрос справочника: {}", row.getId(), ex.getMessage());
+                expandedSql = rawSql;
+            }
+            expandedSqlById.put(row.getId(), expandedSql);
+        }
+
+        this.lastCompilationErrors = Collections.unmodifiableMap(new LinkedHashMap<>(dictionaryErrors));
+
+        // 2. Получаем версию генератора: новый генератор требует нового bytecode,
         // даже если исходное SQL-выражение не изменилось.
         Map<Integer, String> dbHashes = rows.stream()
                 .collect(Collectors.toMap(
                         DqChecks::getId,
                         row -> sha256Hex(JavaRuleGenerator.GENERATOR_VERSION + "\n"
-                                + Objects.toString(row.getSqlQuery(), "")),
+                                + expandedSqlById.get(row.getId())),
                         (a, b) -> b,
                         LinkedHashMap::new
                 ));
 
-        // Дополнительно держим id -> sqlQuery, чтобы потом отдать на компиляцию
-        Map<Integer, String> dbSqlById = rows.stream()
-                .collect(Collectors.toMap(
-                        DqChecks::getId,
-                        row -> Objects.toString(row.getSqlQuery(), ""),
-                        (a, b) -> b,
-                        LinkedHashMap::new
-                ));
+        // Дополнительно держим id -> развёрнутый sql, чтобы потом отдать на компиляцию
+        Map<Integer, String> dbSqlById = new LinkedHashMap<>(expandedSqlById);
 
         // 3. Получаем/создаем dqchecks_hash
         ClientCache<Integer, String> hashCache =
@@ -92,6 +113,13 @@ public class DqChecksCacheRefreshServiceImpl {
 
         for (Map.Entry<Integer, String> entry : dbHashes.entrySet()) {
             Integer id = entry.getKey();
+
+            // Правило со сломанным справочником не компилируем:
+            // хэш в dqchecks_hash не обновится, следующий refresh повторит попытку.
+            if (dictionaryErrors.containsKey(id)) {
+                continue;
+            }
+
             String newHash = entry.getValue();
             String oldHash = cacheHashes.get(id);
 
@@ -150,7 +178,7 @@ public class DqChecksCacheRefreshServiceImpl {
         failedRuleIds.removeAll(successfullyCompiledRuleIds);
 
         if (!failedRuleIds.isEmpty()) {
-            Map<Integer, String> failedReasons = new TreeMap<>();
+            Map<Integer, String> failedReasons = new TreeMap<>(dictionaryErrors);
             for (Integer failedRuleId : failedRuleIds) {
                 failedReasons.put(
                         failedRuleId,

@@ -35,11 +35,15 @@ public class PoliticsCacheRefreshServiceImpl {
     private final CacheVersionPublisher cacheVersionPublisher;
 
     private static final String DB_CACHE_NAME = "politics";
-    private static final List<String> SCANNING_TABLES = 
+    private static final List<String> SCANNING_TABLES =
             List.of(
-                    "dqchecks", 
-                    "dictionary_items", 
-                    "control_areas_in_check"
+                    "dqchecks",
+                    "dictionary_items",
+                    "dataset2control_area",
+                    "dataset_exclusion",
+                    "control_areas_in_check",
+                    "rule_dictionaries",
+                    "rule_dictionary_items"
             );
     private static final String SCANNING_SCHEMA = "datafirewall";   
 
@@ -128,6 +132,12 @@ public class PoliticsCacheRefreshServiceImpl {
                     politicsRepository.getTypeDulMapping()
             );
 
+            createNewVersion(
+                    Caches.RULE_DICTIONARIES.getName(),
+                    newVersion,
+                    politicsRepository.getRuleDictionaries()
+            );
+
             // 2. Публикуем версию в отдельной транзакции БД.
             //
             // При исключении выполнение прервётся до обновления pg_stat.
@@ -178,7 +188,8 @@ public class PoliticsCacheRefreshServiceImpl {
                         Caches.POLITICS_CONTROL_AREA_RULES,
                         Caches.POLITICS_FILTER_FLAG,
                         Caches.GENDER_MAPPING,
-                        Caches.TYPE_DUL_MAPPING
+                        Caches.TYPE_DUL_MAPPING,
+                        Caches.RULE_DICTIONARIES
                 );
 
                 for (Caches cache : politicsCaches) {

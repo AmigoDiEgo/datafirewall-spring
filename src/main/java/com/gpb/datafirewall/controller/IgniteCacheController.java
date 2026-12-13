@@ -48,6 +48,7 @@ public class IgniteCacheController {
     @GetMapping("/cache/{cacheName}/latest")
     public CacheResponseDto<String, Object> getActualCache(@PathVariable String cacheName) {
         String dbCacheName = cacheName.startsWith("politics") || cacheName.contains("mapping")
+                || cacheName.startsWith("rule_dictionaries")
                 ? "politics" : cacheName;
         CacheVersion currentVersionRow =
                 cacheVersionRepository.findTopByIdCacheNameOrderByIdVersionDesc(dbCacheName)

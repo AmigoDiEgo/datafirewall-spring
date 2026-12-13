@@ -10,6 +10,7 @@ import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -251,6 +252,56 @@ public class PoliticsRepository {
 
             return result;
         });
+    }
+
+    /**
+     * Справочники для функций проверок dict_exists / dict_value.
+     *
+     * <p>Загружаются только активные справочники и активные элементы
+     * ({@code d.is_active = true and i.is_active = true}). Значение каждого
+     * элемента — это {@code item_value} (jsonb), представленное как карта
+     * текстовых полей. Возвращается карта {@code code -> JSON-массив элементов},
+     * пригодный для хранения в Ignite-кэше {@code rule_dictionaries}.</p>
+     */
+    public Map<String, String> getRuleDictionaries() {
+        String sql = """
+            select d.code as dictionary_code, i.item_value::text as item_value
+            from datafirewall.rule_dictionaries d
+            join datafirewall.rule_dictionary_items i
+                on i.dictionary_code = d.code
+            where d.is_active = true
+              and i.is_active = true
+              and i.item_value is not null
+        """;
+
+        Map<String, java.util.List<com.fasterxml.jackson.databind.JsonNode>> grouped = new LinkedHashMap<>();
+
+        jdbcTemplate.query(sql, (RowCallbackHandler) rs -> {
+            String code = rs.getString("dictionary_code");
+            String itemValue = rs.getString("item_value");
+            if (code == null || itemValue == null) {
+                return;
+            }
+            try {
+                com.fasterxml.jackson.databind.JsonNode node = objectMapper.readTree(itemValue);
+                grouped.computeIfAbsent(code, k -> new java.util.ArrayList<>()).add(node);
+            } catch (JsonProcessingException e) {
+                throw new RuntimeException(
+                        "Ошибка при парсинге item_value для справочника code=" + code, e);
+            }
+        });
+
+        Map<String, String> result = new LinkedHashMap<>();
+        for (Map.Entry<String, java.util.List<com.fasterxml.jackson.databind.JsonNode>> entry : grouped.entrySet()) {
+            try {
+                String json = objectMapper.writeValueAsString(entry.getValue());
+                result.put(entry.getKey(), json);
+            } catch (JsonProcessingException e) {
+                throw new RuntimeException(
+                        "Ошибка при сериализации элементов справочника code=" + entry.getKey(), e);
+            }
+        }
+        return result;
     }
 
     /**

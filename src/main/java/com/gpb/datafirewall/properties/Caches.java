@@ -10,7 +10,8 @@ public enum Caches {
     POLITICS_DATASET_EXCLUSION("politics_dataset_exclusion"),
     GENDER_MAPPING("gender_mapping"),
     TYPE_DUL_MAPPING("type_dul_mapping"),
-    POLITICS_FILTER_FLAG("politics_filter_flag");
+    POLITICS_FILTER_FLAG("politics_filter_flag"),
+    RULE_DICTIONARIES("rule_dictionaries");
 
     private final String name;
 

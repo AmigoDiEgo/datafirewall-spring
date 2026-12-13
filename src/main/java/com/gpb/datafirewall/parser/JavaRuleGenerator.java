@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
  * Важно: Janino НЕ поддерживает switch-expression, поэтому используем if/else.
  */
 public class JavaRuleGenerator {
-    public static final String GENERATOR_VERSION = "12-is-null-missing";
+    public static final String GENERATOR_VERSION = "13-dict-functions";
     private static final Pattern INTERVAL_PART = Pattern.compile(
             "\\G\\s*([+-]?\\d+)\\s+(years?|months?|weeks?|days?)\\b", Pattern.CASE_INSENSITIVE);
 
@@ -860,6 +860,258 @@ public class JavaRuleGenerator {
         }
     }
 
+    private String constantString(Expr expr, String argumentName, String funcName) {
+        if (!(expr instanceof StringExpr s)) {
+            throw new IllegalStateException(funcName + ": " + argumentName + " must be a constant string literal");
+        }
+        return s.value;
+    }
+
+    /**
+     * Builds a call to {@code DictionaryRuntime.exists/value}. Conditions are parsed
+     * from a single constant string (e.g. {@code countryCode='AL' and regex~"ИНН"}).
+     * Field references (double-quoted) are registered as rule dependencies and resolved
+     * from {@code data} at check time; the dictionary itself is read from the in-JVM cache.
+     */
+    private String genDictionaryCall(FuncExpr f, Set<String> requiredFields, boolean isValue) {
+        String funcName = isValue ? "dict_value" : "dict_exists";
+
+        String code = constantString(f.args.get(0), "dictionary code", funcName);
+
+        String outField = null;
+        Expr condExpr;
+        if (isValue) {
+            outField = constantString(f.args.get(1), "field name", funcName);
+            condExpr = f.args.size() == 3 ? f.args.get(2) : null;
+        } else {
+            condExpr = f.args.size() == 2 ? f.args.get(1) : null;
+        }
+
+        String conditions = condExpr == null ? "" : constantString(condExpr, "conditions", funcName);
+
+        java.util.List<String> fieldNames = new java.util.ArrayList<>();
+        java.util.List<Integer> ops = new java.util.ArrayList<>();
+        java.util.List<String> literals = new java.util.ArrayList<>();
+        java.util.List<String> fieldRefs = new java.util.ArrayList<>();
+
+        parseDictConditions(conditions, funcName, fieldNames, ops, literals, fieldRefs);
+
+        for (String ref : fieldRefs) {
+            if (ref != null) {
+                requiredFields.add(ref);
+            }
+        }
+
+        String runtime = "com.gpb.datafirewall.model.DictionaryRuntime";
+        StringBuilder call = new StringBuilder(runtime);
+        if (isValue) {
+            call.append(".value(data,\"").append(escapeJava(code)).append("\",\"")
+                    .append(escapeJava(outField)).append("\",");
+        } else {
+            call.append(".exists(data,\"").append(escapeJava(code)).append("\",");
+        }
+        call.append(stringArray(fieldNames)).append(",");
+        call.append(intArray(ops)).append(",");
+        call.append(nullableStringArray(literals)).append(",");
+        call.append(nullableStringArray(fieldRefs)).append(")");
+        return call.toString();
+    }
+
+    private void parseDictConditions(String source, String funcName,
+                                     java.util.List<String> fieldNames, java.util.List<Integer> ops,
+                                     java.util.List<String> literals, java.util.List<String> fieldRefs) {
+        if (source == null || source.isBlank()) {
+            return;
+        }
+        for (String clause : splitDictAnd(source)) {
+            if (clause.isBlank()) {
+                throw new IllegalStateException(funcName + ": empty condition clause in \"" + source + "\"");
+            }
+            parseDictCondition(clause.trim(), funcName, source, fieldNames, ops, literals, fieldRefs);
+        }
+    }
+
+    private void parseDictCondition(String clause, String funcName, String source,
+                                    java.util.List<String> fieldNames, java.util.List<Integer> ops,
+                                    java.util.List<String> literals, java.util.List<String> fieldRefs) {
+        String lower = clause.toLowerCase(Locale.ROOT);
+
+        int notNull = indexOfOutsideQuotes(lower, " is not null", 0);
+        int isNull = notNull < 0 ? indexOfOutsideQuotes(lower, " is null", 0) : -1;
+
+        if (notNull >= 0 && notNull + " is not null".length() == clause.length()) {
+            fieldNames.add(stripQuotes(clause.substring(0, notNull).trim()));
+            ops.add(5);
+            literals.add(null);
+            fieldRefs.add(null);
+            return;
+        }
+        if (isNull >= 0 && isNull + " is null".length() == clause.length()) {
+            fieldNames.add(stripQuotes(clause.substring(0, isNull).trim()));
+            ops.add(4);
+            literals.add(null);
+            fieldRefs.add(null);
+            return;
+        }
+
+        int pos = -1;
+        int op = -1;
+        int opLen = 0;
+        String[][] candidates = {{"!~", "3"}, {"<>", "1"}, {"!=", "1"}, {"~", "2"}, {"=", "0"}};
+        for (String[] cand : candidates) {
+            int idx = indexOfOutsideQuotes(lower, cand[0], 0);
+            if (idx >= 0 && (pos < 0 || idx < pos || (idx == pos && cand[0].length() > opLen))) {
+                pos = idx;
+                op = Integer.parseInt(cand[1]);
+                opLen = cand[0].length();
+            }
+        }
+
+        if (pos < 0) {
+            throw new IllegalStateException(funcName + ": unsupported condition (no operator) in \""
+                    + clause + "\" of \"" + source + "\"");
+        }
+
+        String field = stripQuotes(clause.substring(0, pos).trim());
+        if (field.isEmpty()) {
+            throw new IllegalStateException(funcName + ": empty field name in \"" + clause + "\"");
+        }
+        String rawRight = clause.substring(pos + opLen).trim();
+        if (rawRight.isEmpty()) {
+            throw new IllegalStateException(funcName + ": empty value in \"" + clause + "\"");
+        }
+
+        fieldNames.add(field);
+        ops.add(op);
+        if (rawRight.length() >= 2 && rawRight.charAt(0) == '"' && rawRight.charAt(rawRight.length() - 1) == '"') {
+            fieldRefs.add(rawRight.substring(1, rawRight.length() - 1).replace("\\\"", "\""));
+            literals.add(null);
+        } else {
+            literals.add(stripSingleQuotes(rawRight));
+            fieldRefs.add(null);
+        }
+    }
+
+    private java.util.List<String> splitDictAnd(String source) {
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        String lower = source.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < source.length();) {
+            char c = source.charAt(i);
+            if (quote != 0) {
+                current.append(c);
+                if (c == '\\' && i + 1 < source.length()) {
+                    current.append(source.charAt(i + 1));
+                    i += 2;
+                    continue;
+                }
+                if (c == quote) {
+                    quote = 0;
+                }
+                i++;
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                current.append(c);
+                i++;
+                continue;
+            }
+            if (lower.startsWith(" and ", i)) {
+                parts.add(current.toString());
+                current.setLength(0);
+                i += 5;
+                continue;
+            }
+            current.append(c);
+            i++;
+        }
+        parts.add(current.toString());
+        return parts;
+    }
+
+    /** Returns the first index of {@code needle} outside of single/double quotes, or -1. */
+    private int indexOfOutsideQuotes(String haystack, String needle, int from) {
+        char quote = 0;
+        int start = -1;
+        for (int i = from; i < haystack.length(); i++) {
+            char c = haystack.charAt(i);
+            if (quote != 0) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '\'' || c == '"') {
+                quote = c;
+                continue;
+            }
+            if (haystack.startsWith(needle, i)) {
+                start = i;
+                break;
+            }
+        }
+        return start;
+    }
+
+    private String stripQuotes(String value) {
+        if (value.length() >= 2 && value.charAt(0) == '"' && value.charAt(value.length() - 1) == '"') {
+            return value.substring(1, value.length() - 1).replace("\\\"", "\"");
+        }
+        return value;
+    }
+
+    private String stripSingleQuotes(String value) {
+        if (value.length() >= 2 && value.charAt(0) == '\'' && value.charAt(value.length() - 1) == '\'') {
+            return value.substring(1, value.length() - 1).replace("''", "'").replace("\\'", "'");
+        }
+        return value;
+    }
+
+    private String stringArray(java.util.List<String> values) {
+        if (values.isEmpty()) {
+            return "new String[0]";
+        }
+        StringBuilder sb = new StringBuilder("new String[]{");
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append("\"").append(escapeJava(values.get(i))).append("\"");
+        }
+        return sb.append("}").toString();
+    }
+
+    private String nullableStringArray(java.util.List<String> values) {
+        if (values.isEmpty()) {
+            return "new String[0]";
+        }
+        StringBuilder sb = new StringBuilder("new String[]{");
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) sb.append(",");
+            String value = values.get(i);
+            if (value == null) {
+                sb.append("null");
+            } else {
+                sb.append("\"").append(escapeJava(value)).append("\"");
+            }
+        }
+        return sb.append("}").toString();
+    }
+
+    private String intArray(java.util.List<Integer> values) {
+        if (values.isEmpty()) {
+            return "new int[0]";
+        }
+        StringBuilder sb = new StringBuilder("new int[]{");
+        for (int i = 0; i < values.size(); i++) {
+            if (i > 0) sb.append(",");
+            sb.append(values.get(i));
+        }
+        return sb.append("}").toString();
+    }
+
     private String extractUnit(Expr expr) {
         if (expr instanceof StringExpr s) return s.value.trim().toLowerCase(Locale.ROOT);
         if (expr instanceof IdentExpr i) return i.name.trim().toLowerCase(Locale.ROOT);
@@ -1012,7 +1264,7 @@ public class JavaRuleGenerator {
         if (!isPredicate(e)) {
             throw new IllegalStateException("Unsupported boolean expression: " + e.getClass().getSimpleName());
         }
-        if (e instanceof FuncExpr f) {
+        if (e instanceof FuncExpr f && functionName(f).equals("regexp_like")) {
             requireArity(f, 2, 2);
             validateRegex(f.args.get(1));
         } else if (e instanceof RegexpExpr re) {
@@ -1026,6 +1278,12 @@ public class JavaRuleGenerator {
     }
 
     private boolean isPredicate(Expr e) {
+        if (e instanceof FuncExpr f) {
+            String fn = functionName(f);
+            if (fn.equals("regexp_like") || fn.equals("dict_exists")) {
+                return true;
+            }
+        }
         return e instanceof CompareExpr || e instanceof IsNullExpr || e instanceof IsNotNullExpr
                 || e instanceof LikeExpr || e instanceof NotLikeExpr || e instanceof RegexpExpr
                 || e instanceof InExpr || e instanceof NotInExpr || e instanceof BetweenExpr
@@ -1497,6 +1755,16 @@ public class JavaRuleGenerator {
 
                 sb.append(")");
                 return sb.toString();
+            }
+
+            if (fname.equals("dict_exists")) {
+                requireArity(f, 1, 2);
+                return genDictionaryCall(f, requiredFields, false);
+            }
+
+            if (fname.equals("dict_value")) {
+                requireArity(f, 2, 3);
+                return genDictionaryCall(f, requiredFields, true);
             }
 
             if (fname.equals("current_date")) {
